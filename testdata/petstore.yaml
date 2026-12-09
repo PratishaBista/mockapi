@@ -1,0 +1,156 @@
+openapi: 3.0.3
+info:
+  title: Pet Store
+  version: 1.0.0
+  description: Sample spec used by mockapi's tests and demos.
+
+paths:
+  /pets:
+    get:
+      operationId: listPets
+      summary: List all pets
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100 }
+      responses:
+        200:
+          description: A page of pets
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 5
+                items: { $ref: "#/components/schemas/Pet" }
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      operationId: createPet
+      summary: Create a pet
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NewPet" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Pet" }
+        "400":
+          $ref: "#/components/responses/Error"
+
+  /pets/mine:
+    get:
+      operationId: listMyPets
+      summary: List the caller's pets
+      responses:
+        "200":
+          description: The caller's pets
+          content:
+            application/json:
+              examples:
+                twoPets: { $ref: "#/components/examples/TwoPets" }
+                none:
+                  summary: A caller with no pets
+                  value: []
+
+  /pets/{petId}:
+    parameters:
+      - name: petId
+        in: path
+        required: true
+        schema: { type: integer }
+    get:
+      operationId: getPet
+      summary: Get a pet by id
+      responses:
+        "200":
+          description: The pet
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Pet" }
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: deletePet
+      summary: Delete a pet
+      responses:
+        "204":
+          description: Deleted
+
+  /categories:
+    get:
+      operationId: listCategories
+      summary: The category tree
+      responses:
+        "200":
+          description: Top-level categories with their subcategories
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 2
+                items: { $ref: "#/components/schemas/Category" }
+
+components:
+  schemas:
+    NewPet:
+      type: object
+      required: [name, species]
+      properties:
+        name: { type: string, minLength: 2, maxLength: 20 }
+        species: { type: string, enum: [cat, dog, rabbit, parrot] }
+        born: { type: string, format: date }
+        microchipCode: { type: string, writeOnly: true }
+
+    Pet:
+      allOf:
+        - type: object
+          required: [id]
+          properties:
+            id: { type: integer, minimum: 1, maximum: 9999 }
+            ownerEmail: { type: string, format: email }
+            tags:
+              type: array
+              maxItems: 3
+              items: { type: string, maxLength: 12 }
+        - $ref: "#/components/schemas/NewPet"
+
+    Category:
+      type: object
+      required: [name]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        subcategories:
+          type: array
+          maxItems: 2
+          items: { $ref: "#/components/schemas/Category" }
+
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: integer, minimum: 400, maximum: 599 }
+        message: { type: string }
+
+  responses:
+    Error:
+      description: Something went wrong
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: No such pet
+      content:
+        application/json:
+          example: { code: 404, message: Pet not found }
+
+  examples:
+    TwoPets:
+      summary: A caller with two pets
+      value:
+        - { id: 1, name: Biscuit, species: dog, born: 2021-04-12 }
+        - { id: 2, name: Miso, species: cat }
