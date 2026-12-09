@@ -1,0 +1,29 @@
+[
+  {
+    "id": "46ef7fe5-4f95-4c52-93f9-a941715b89a3",
+    "name": "velvet pebble",
+    "subcategories": [
+      {
+        "id": "c2bd05e0-7ee0-4702-a9fc-450d571c384d",
+        "name": "juniper nova maple",
+        "subcategories": [
+          {
+            "name": "zephyr orbit amber"
+          },
+          {
+            "name": "comet nova"
+          }
+        ]
+      },
+      {
+        "id": "06001e4a-0dd1-4af7-b74d-bfb32eb528f4",
+        "name": "quartz river",
+        "subcategories": [
+          {
+            "name": "breeze harbor zinc"
+          }
+        ]
+      }
+    ]
+  }
+]
