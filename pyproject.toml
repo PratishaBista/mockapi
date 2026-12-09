@@ -1,0 +1,52 @@
+[project]
+name = "mockapi"
+dynamic = ["version"]
+description = "Turn an OpenAPI spec into a working mock server, instantly."
+requires-python = ">=3.11"
+keywords = ["openapi", "mock", "api", "testing", "cli"]
+classifiers = [
+    "Environment :: Console",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Testing :: Mocking",
+    "Typing :: Typed",
+]
+dependencies = [
+    "pyyaml>=6.0",
+    "starlette>=0.37",
+    "typer>=0.12",
+    "uvicorn>=0.30",
+]
+
+[project.scripts]
+mockapi = "mockapi.cli:app"
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.18.1",
+    "mypy>=1.11",
+    "pytest>=8.0",
+    "ruff>=0.6",
+    "types-PyYAML>=6.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/mockapi/__init__.py"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PT"]
+
+[tool.mypy]
+strict = true
+files = ["src", "tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
