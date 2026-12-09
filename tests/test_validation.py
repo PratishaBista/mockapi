@@ -183,3 +183,105 @@ def test_validate_wraps_issues_in_a_400(validator: RequestValidator, spec: Spec)
     assert failure is not None
     assert failure.status == 400
     assert validator.validate(find(spec, "listPets"), RequestData()) is None
+
+
+# --- request bodies ------------------------------------------------------------------
+
+JSON = "application/json"
+
+
+def body_issues(
+    validator: RequestValidator, op: Operation, body: bytes, content_type: str | None = JSON
+) -> tuple[int, list[dict[str, str]]] | None:
+    failure = validator.validate(op, RequestData(content_type=content_type, body=body))
+    if failure is None:
+        return None
+    return failure.status, [issue.as_dict() for issue in failure.issues]
+
+
+def test_valid_body_passes(validator: RequestValidator, spec: Spec) -> None:
+    body = b'{"name": "Rex", "species": "dog"}'
+    assert body_issues(validator, find(spec, "createPet"), body) is None
+
+
+def test_content_type_parameters_are_ignored(validator: RequestValidator, spec: Spec) -> None:
+    body = b'{"name": "Rex", "species": "dog"}'
+    content_type = "Application/JSON; charset=utf-8"
+    assert body_issues(validator, find(spec, "createPet"), body, content_type) is None
+
+
+def test_schema_errors_point_at_the_field(validator: RequestValidator, spec: Spec) -> None:
+    body = b'{"name": "R", "species": "lizard"}'
+    status, issues = body_issues(validator, find(spec, "createPet"), body) or (0, [])
+    assert status == 400
+    assert [(i["pointer"], i["message"].split(" ")[0]) for i in issues] == [
+        ("/name", "'R'"),
+        ("/species", "'lizard'"),
+    ]
+
+
+def test_missing_property_points_at_the_root(validator: RequestValidator, spec: Spec) -> None:
+    result = body_issues(validator, find(spec, "createPet"), b'{"name": "Rex"}')
+    assert result == (
+        400,
+        [{"in": "body", "pointer": "", "message": "'species' is a required property"}],
+    )
+
+
+def test_read_only_id_is_not_required_on_replace(validator: RequestValidator, spec: Spec) -> None:
+    replace = find(spec, "replacePet")
+    body = b'{"name": "Rex", "species": "dog"}'
+    failure = validator.validate(
+        replace, RequestData(path_params={"petId": "1"}, content_type=JSON, body=body)
+    )
+    assert failure is None
+
+
+def test_required_body_must_be_present(validator: RequestValidator, spec: Spec) -> None:
+    result = body_issues(validator, find(spec, "createPet"), b"")
+    assert result == (400, [{"in": "body", "message": "request body is required"}])
+
+
+def test_invalid_json_is_reported(validator: RequestValidator, spec: Spec) -> None:
+    status, issues = body_issues(validator, find(spec, "createPet"), b"{oops") or (0, [])
+    assert status == 400
+    assert issues[0]["message"].startswith("body is not valid JSON")
+
+
+def test_invalid_utf8_is_reported(validator: RequestValidator, spec: Spec) -> None:
+    status, issues = body_issues(validator, find(spec, "createPet"), b"\xff\xfe\xfa") or (0, [])
+    assert status == 400
+    assert issues[0]["message"].startswith("body is not valid JSON")
+
+
+@pytest.mark.parametrize(
+    ("content_type", "message"),
+    [
+        ("text/plain", "unsupported Content-Type 'text/plain'; expected one of: application/json"),
+        (None, "missing Content-Type header; expected one of: application/json"),
+    ],
+)
+def test_unsupported_media_type_is_415(
+    validator: RequestValidator, spec: Spec, content_type: str | None, message: str
+) -> None:
+    result = body_issues(validator, find(spec, "createPet"), b"hello", content_type)
+    assert result == (415, [{"in": "body", "message": message}])
+
+
+def test_415_takes_priority_over_parameter_errors(validator: RequestValidator, spec: Spec) -> None:
+    request = RequestData(path_params={"petId": "x"}, content_type="text/plain", body=b"x")
+    failure = validator.validate(find(spec, "replacePet"), request)
+    assert failure is not None
+    assert failure.status == 415
+
+
+def test_parameter_and_body_issues_are_combined(validator: RequestValidator, spec: Spec) -> None:
+    request = RequestData(path_params={"petId": "x"}, content_type=JSON, body=b"{}")
+    failure = validator.validate(find(spec, "replacePet"), request)
+    assert failure is not None
+    assert [issue.location for issue in failure.issues] == ["path", "body", "body"]
+
+
+def test_undescribed_bodies_are_not_checked(validator: RequestValidator, spec: Spec) -> None:
+    request = RequestData(content_type="text/plain", body=b"anything")
+    assert validator.check_body(find(spec, "getPet"), request) is None

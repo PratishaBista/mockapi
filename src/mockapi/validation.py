@@ -1,11 +1,12 @@
 """Validating requests against the operation they matched.
 
 This module is independent of the web framework: the server converts each
-request into a ``RequestData`` and gets back a list of problems, if any.
+request into a ``RequestData`` and gets back the problems found, if any.
 """
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections.abc import Iterable, Mapping
@@ -16,6 +17,7 @@ from jsonschema import Draft4Validator, Draft202012Validator, FormatChecker
 from jsonschema.exceptions import ValidationError
 from jsonschema.protocols import Validator
 
+from mockapi.media import base_media_type, is_json, match_media_type
 from mockapi.spec import Operation, Parameter, Spec
 
 # Keywords whose value is a single schema, a list of schemas, or a map of schemas.
@@ -58,6 +60,8 @@ class RequestData:
     query: Mapping[str, list[str]] = field(default_factory=dict)
     headers: Mapping[str, list[str]] = field(default_factory=dict)  # lower-case names
     cookies: Mapping[str, str] = field(default_factory=dict)
+    content_type: str | None = None
+    body: bytes = b""
 
 
 @dataclass
@@ -168,7 +172,7 @@ def _sorted_errors(validator: Validator, instance: Any) -> list[ValidationError]
 
 
 class RequestValidator:
-    """Checks requests against an operation's parameters.
+    """Checks requests against an operation's parameters and request body.
 
     Every schema is compiled once, up front, so a broken schema shows up at
     startup and no request pays the compilation cost.
@@ -179,13 +183,58 @@ class RequestValidator:
         self._compiler = SchemaCompiler(spec)
         self._validators: dict[int, Validator] = {}
         for operation in spec.operations:
-            for param in operation.parameters:
-                if param.schema is not None:
-                    self._validator(param.schema)
+            for schema in self._schemas_of(operation):
+                self._validator(schema)
 
     def validate(self, operation: Operation, request: RequestData) -> ValidationFailure | None:
-        issues = self.check_parameters(operation, request)
+        """Return why the request is invalid, or None if it is valid.
+
+        An unsupported media type (415) is reported on its own; otherwise all
+        parameter and body problems are collected into a single 400.
+        """
+        body_failure = self.check_body(operation, request)
+        if body_failure is not None and body_failure.status == 415:
+            return body_failure
+        issues = [*self.check_parameters(operation, request)]
+        if body_failure is not None:
+            issues.extend(body_failure.issues)
         return ValidationFailure(400, tuple(issues)) if issues else None
+
+    def check_body(self, operation: Operation, request: RequestData) -> ValidationFailure | None:
+        body_spec = operation.request_body
+        content = body_spec.get("content") if body_spec is not None else None
+        if body_spec is None or not isinstance(content, dict) or not content:
+            return None  # Bodies the spec does not describe are not checked.
+        if not request.body:
+            if body_spec.get("required"):
+                return _failure(400, Issue("body", "request body is required"))
+            return None
+
+        expected = ", ".join(content)
+        media_type = base_media_type(request.content_type)
+        if media_type is None:
+            message = f"missing Content-Type header; expected one of: {expected}"
+            return _failure(415, Issue("body", message))
+        key = match_media_type(media_type, content)
+        if key is None:
+            message = f"unsupported Content-Type '{media_type}'; expected one of: {expected}"
+            return _failure(415, Issue("body", message))
+        if not is_json(media_type):
+            return None  # Only JSON bodies are checked against their schema.
+
+        try:
+            document = json.loads(request.body)
+        except ValueError as exc:  # Includes UnicodeDecodeError.
+            return _failure(400, Issue("body", f"body is not valid JSON: {exc}"))
+        media = self._spec.resolve(content[key])
+        schema = media.get("schema") if isinstance(media, dict) else None
+        if schema is None:
+            return None
+        issues = tuple(
+            Issue("body", error.message, pointer=_pointer(error))
+            for error in _sorted_errors(self._validator(schema), document)
+        )
+        return ValidationFailure(400, issues) if issues else None
 
     def check_parameters(self, operation: Operation, request: RequestData) -> list[Issue]:
         issues: list[Issue] = []
@@ -203,6 +252,16 @@ class RequestValidator:
                 pointer = _pointer(error) or None
                 issues.append(Issue(param.location, error.message, param.name, pointer))
         return issues
+
+    def _schemas_of(self, operation: Operation) -> list[Any]:
+        schemas = [p.schema for p in operation.parameters if p.schema is not None]
+        content = (operation.request_body or {}).get("content")
+        if isinstance(content, dict):
+            for media in content.values():
+                resolved = self._spec.resolve(media)
+                if isinstance(resolved, dict) and resolved.get("schema") is not None:
+                    schemas.append(resolved["schema"])
+        return schemas
 
     def _validator(self, schema: Any) -> Validator:
         # Schemas are nodes of the loaded document, which lives as long as the
@@ -227,6 +286,10 @@ class RequestValidator:
             items = [item.strip() for value in values for item in value.split(",")]  # a,b
         item_schema = schema.get("items", {}) if isinstance(schema, dict) else {}
         return [_coerce(item, item_schema, self._spec) for item in items]
+
+
+def _failure(status: int, issue: Issue) -> ValidationFailure:
+    return ValidationFailure(status, (issue,))
 
 
 def _raw_values(param: Parameter, request: RequestData) -> list[str]:
