@@ -13,6 +13,12 @@ paths:
         - name: limit
           in: query
           schema: { type: integer, minimum: 1, maximum: 100 }
+        - name: species
+          in: query
+          description: Filter by one or more species (?species=cat&species=dog)
+          schema:
+            type: array
+            items: { type: string, enum: [cat, dog, rabbit, parrot] }
       responses:
         200:
           description: A page of pets
@@ -65,9 +71,29 @@ paths:
     get:
       operationId: getPet
       summary: Get a pet by id
+      parameters:
+        - name: X-Request-Id
+          in: header
+          schema: { type: string, format: uuid }
       responses:
         "200":
           description: The pet
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Pet" }
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      operationId: replacePet
+      summary: Replace a pet
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Pet" }
+      responses:
+        "200":
+          description: The updated pet
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Pet" }
@@ -110,7 +136,7 @@ components:
         - type: object
           required: [id]
           properties:
-            id: { type: integer, minimum: 1, maximum: 9999 }
+            id: { type: integer, minimum: 1, maximum: 9999, readOnly: true }
             ownerEmail: { type: string, format: email }
             tags:
               type: array

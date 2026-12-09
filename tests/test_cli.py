@@ -19,7 +19,7 @@ def test_version() -> None:
 def test_validate_accepts_a_good_spec(petstore_path: Path) -> None:
     result = runner.invoke(app, ["validate", str(petstore_path)])
     assert result.exit_code == 0, result.output
-    assert "Pet Store 1.0.0: 6 operations" in result.output
+    assert "Pet Store 1.0.0: 7 operations" in result.output
     assert "/pets/{petId}" in result.output
 
 
