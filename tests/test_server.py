@@ -65,13 +65,64 @@ def test_no_content_has_no_body(client: TestClient) -> None:
 def test_unknown_path_is_404(client: TestClient) -> None:
     response = client.get("/owners")
     assert response.status_code == 404
-    assert response.json()["error"] == "not_found"
+    assert response.headers["content-type"] == "application/problem+json"
+    assert response.json() == {
+        "type": "about:blank",
+        "title": "Not Found",
+        "status": 404,
+        "detail": "No operation matches GET /owners",
+    }
 
 
 def test_unknown_method_is_405_with_allow_header(client: TestClient) -> None:
     response = client.put("/pets")
     assert response.status_code == 405
     assert response.headers["allow"] == "GET, POST"
+
+
+def test_invalid_body_is_rejected_with_problem_details(client: TestClient) -> None:
+    response = client.post("/pets", json={"name": "Rex", "species": "lizard"})
+    assert response.status_code == 400
+    assert response.headers["content-type"] == "application/problem+json"
+    problem = response.json()
+    assert problem["title"] == "Bad Request"
+    assert problem["detail"] == "The request does not match the spec for createPet"
+    assert [(e["in"], e["pointer"]) for e in problem["errors"]] == [("body", "/species")]
+
+
+def test_invalid_query_parameter_is_rejected(client: TestClient) -> None:
+    response = client.get("/pets", params={"limit": "abc"})
+    assert response.status_code == 400
+    assert response.json()["errors"] == [
+        {"in": "query", "name": "limit", "message": "'abc' is not of type 'integer'"}
+    ]
+
+
+def test_repeated_query_keys_form_an_array(client: TestClient) -> None:
+    assert client.get("/pets?species=cat&species=dog").status_code == 200
+    assert client.get("/pets?species=cat&species=lizard").status_code == 400
+
+
+def test_invalid_path_parameter_is_rejected(client: TestClient) -> None:
+    assert client.get("/pets/rex").status_code == 400
+
+
+def test_invalid_header_is_rejected(client: TestClient) -> None:
+    response = client.get("/pets/1", headers={"X-Request-Id": "not-a-uuid"})
+    assert response.status_code == 400
+    assert response.json()["errors"][0]["name"] == "X-Request-Id"
+
+
+def test_wrong_content_type_is_415(client: TestClient) -> None:
+    response = client.post("/pets", content=b"name=Rex", headers={"Content-Type": "text/plain"})
+    assert response.status_code == 415
+    assert response.json()["title"] == "Unsupported Media Type"
+
+
+def test_validation_can_be_turned_off(spec: Spec) -> None:
+    lenient = TestClient(create_app(spec, validate=False))
+    assert lenient.post("/pets", json={"species": "lizard"}).status_code == 201
+    assert lenient.get("/pets/rex").status_code == 200
 
 
 def test_operation_header_names_the_operation(client: TestClient) -> None:
