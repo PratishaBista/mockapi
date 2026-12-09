@@ -114,6 +114,10 @@ def serve(
     seed: Annotated[
         int, typer.Option(help="Seed for generated data. Same seed, same responses.")
     ] = 0,
+    no_validate: Annotated[
+        bool,
+        typer.Option("--no-validate", help="Accept requests that don't match the spec."),
+    ] = False,
     quiet: Annotated[bool, typer.Option("--quiet", "-q", help="Don't log requests.")] = False,
 ) -> None:
     """Start a mock server for a spec."""
@@ -123,8 +127,11 @@ def serve(
         fg=typer.colors.GREEN,
     )
     _print_routes(spec)
-    typer.secho(f"\nListening on http://{host}:{port}  (seed {seed}, Ctrl+C to stop)", bold=True)
-    application = create_app(spec, seed=seed, logger=None if quiet else _log_request)
+    settings = f"seed {seed}, validation {'off' if no_validate else 'on'}"
+    typer.secho(f"\nListening on http://{host}:{port}  ({settings}, Ctrl+C to stop)", bold=True)
+    application = create_app(
+        spec, seed=seed, validate=not no_validate, logger=None if quiet else _log_request
+    )
     uvicorn.run(application, host=host, port=port, log_level="warning", access_log=False)
 
 
