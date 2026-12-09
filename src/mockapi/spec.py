@@ -11,6 +11,10 @@ from typing import Any
 import yaml
 
 HTTP_METHODS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
+PARAMETER_LOCATIONS = ("path", "query", "header", "cookie")
+# OpenAPI says header parameters with these names are ignored: they are
+# described by the media types and security schemes instead.
+_IGNORED_HEADERS = frozenset({"accept", "content-type", "authorization"})
 
 
 class SpecError(Exception):
@@ -32,6 +36,15 @@ _SpecLoader.yaml_implicit_resolvers = {
 
 
 @dataclass(frozen=True)
+class Parameter:
+    name: str
+    location: str  # path, query, header or cookie
+    required: bool
+    schema: Any  # None when the parameter declares no schema
+    explode: bool
+
+
+@dataclass(frozen=True)
 class Operation:
     """One HTTP method on one path template, e.g. ``GET /pets/{petId}``."""
 
@@ -40,6 +53,8 @@ class Operation:
     operation_id: str | None
     summary: str | None
     responses: dict[str, Any]
+    parameters: tuple[Parameter, ...] = ()
+    request_body: dict[str, Any] | None = None
 
     @property
     def label(self) -> str:
@@ -110,9 +125,10 @@ class Spec:
                     continue
                 if not isinstance(op, dict):
                     raise SpecError(f"{method.upper()} {template} must be a mapping")
+                where = f"{method.upper()} {template}"
                 responses = op.get("responses") or {}
                 if not isinstance(responses, dict):
-                    raise SpecError(f"responses of {method.upper()} {template} must be a mapping")
+                    raise SpecError(f"responses of {where} must be a mapping")
                 operations.append(
                     Operation(
                         method=method.upper(),
@@ -121,9 +137,47 @@ class Spec:
                         summary=op.get("summary"),
                         # YAML reads an unquoted `200:` as an int key; normalise to str.
                         responses={str(code): value for code, value in responses.items()},
+                        parameters=self._parameters(item, op, where),
+                        request_body=self._request_body(op, where),
                     )
                 )
         return operations
+
+    def _parameters(
+        self, item: dict[str, Any], op: dict[str, Any], where: str
+    ) -> tuple[Parameter, ...]:
+        """Merge path-level and operation-level parameters.
+
+        A parameter is identified by its name and location; an operation-level
+        definition overrides a path-level one. Header names are case-insensitive.
+        """
+        merged: dict[tuple[str, str], Parameter] = {}
+        for raw in [*(item.get("parameters") or []), *(op.get("parameters") or [])]:
+            param = self.resolve(raw)
+            if not isinstance(param, dict) or "name" not in param or "in" not in param:
+                raise SpecError(f"every parameter of {where} needs a 'name' and 'in'")
+            name, location = str(param["name"]), param["in"]
+            if location not in PARAMETER_LOCATIONS:
+                raise SpecError(f"parameter {name!r} of {where} has unknown location {location!r}")
+            if location == "header" and name.lower() in _IGNORED_HEADERS:
+                continue
+            merged[(location, name.lower() if location == "header" else name)] = Parameter(
+                name=name,
+                location=location,
+                required=location == "path" or bool(param.get("required", False)),
+                schema=param.get("schema"),
+                # The default style is `form` for query and cookie, which explodes.
+                explode=bool(param.get("explode", location in ("query", "cookie"))),
+            )
+        return tuple(merged.values())
+
+    def _request_body(self, op: dict[str, Any], where: str) -> dict[str, Any] | None:
+        if "requestBody" not in op:
+            return None
+        body = self.resolve(op["requestBody"])
+        if not isinstance(body, dict):
+            raise SpecError(f"requestBody of {where} must be a mapping")
+        return body
 
 
 def _iter_refs(node: Any) -> Iterator[str]:

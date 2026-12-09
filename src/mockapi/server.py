@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from http import HTTPStatus
 from typing import Any
 
 from starlette.applications import Starlette
@@ -14,9 +15,13 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import Route
 
+from mockapi.media import is_json
 from mockapi.responses import MockResponse, UndeclaredStatusError, build_response
 from mockapi.routing import Router
 from mockapi.spec import HTTP_METHODS, Spec
+from mockapi.validation import Issue, RequestData, RequestValidator
+
+PROBLEM_JSON = "application/problem+json"
 
 
 @dataclass(frozen=True)
@@ -45,68 +50,108 @@ def parse_prefer(header: str | None) -> tuple[int | None, str | None]:
     return code, example
 
 
-def _is_json(media_type: str) -> bool:
-    return media_type == "application/json" or media_type.endswith("+json")
-
-
 def _json_bytes(value: Any) -> bytes:
     return json.dumps(value, ensure_ascii=False, default=str).encode()
 
 
-def _error(status: int, error: str, detail: str, headers: dict[str, str] | None = None) -> Response:
-    body = _json_bytes({"error": error, "detail": detail})
-    return Response(body, status_code=status, media_type="application/json", headers=headers)
+def problem(
+    status: int,
+    detail: str,
+    *,
+    issues: tuple[Issue, ...] = (),
+    headers: Mapping[str, str] | None = None,
+) -> Response:
+    """An RFC 9457 problem details response; ``errors`` lists validation issues."""
+    body: dict[str, Any] = {
+        "type": "about:blank",
+        "title": HTTPStatus(status).phrase,
+        "status": status,
+        "detail": detail,
+    }
+    if issues:
+        body["errors"] = [issue.as_dict() for issue in issues]
+    return Response(_json_bytes(body), status_code=status, media_type=PROBLEM_JSON, headers=headers)
 
 
 def _render(mock: MockResponse, label: str) -> Response:
     headers = {"X-Mock-Operation": label}
     if mock.media_type is None:
         return Response(status_code=mock.status, headers=headers)
-    if not _is_json(mock.media_type) and isinstance(mock.body, str):
+    if not is_json(mock.media_type) and isinstance(mock.body, str):
         content = mock.body.encode()
     else:
         content = _json_bytes(mock.body)
     return Response(content, status_code=mock.status, media_type=mock.media_type, headers=headers)
 
 
-def create_app(spec: Spec, *, seed: int = 0, logger: RequestLogger | None = None) -> Starlette:
-    router = Router(spec.operations)
+async def _request_data(request: Request, path_params: dict[str, str]) -> RequestData:
+    query: dict[str, list[str]] = {}
+    for key, value in request.query_params.multi_items():
+        query.setdefault(key, []).append(value)
+    headers: dict[str, list[str]] = {}
+    # items() keeps repeated headers; Starlette lower-cases the names.
+    for key, value in request.headers.items():
+        headers.setdefault(key, []).append(value)
+    return RequestData(
+        path_params=path_params,
+        query=query,
+        headers=headers,
+        cookies=dict(request.cookies),
+        content_type=request.headers.get("content-type"),
+        body=await request.body(),
+    )
 
-    def dispatch(request: Request) -> tuple[Response, str | None]:
+
+def create_app(
+    spec: Spec,
+    *,
+    seed: int = 0,
+    validate: bool = True,
+    logger: RequestLogger | None = None,
+) -> Starlette:
+    router = Router(spec.operations)
+    validator = RequestValidator(spec) if validate else None
+
+    async def dispatch(request: Request) -> tuple[Response, str | None]:
         path = request.url.path
         match = router.match(request.method, path)
         if match is None:
-            return _error(404, "not_found", f"No operation matches {request.method} {path}"), None
+            return problem(404, f"No operation matches {request.method} {path}"), None
         if match.operation is None:
             allow = ", ".join(match.route.allowed_methods)
             detail = f"{request.method} is not defined for {match.route.template}"
-            return _error(405, "method_not_allowed", detail, {"Allow": allow}), None
+            return problem(405, detail, headers={"Allow": allow}), None
 
-        label = match.operation.label
+        operation = match.operation
+        label = operation.label
+        if validator is not None:
+            data = await _request_data(request, match.params)
+            failure = validator.validate(operation, data)
+            if failure is not None:
+                detail = f"The request does not match the spec for {label}"
+                return problem(failure.status, detail, issues=failure.issues), label
+
         code, example = parse_prefer(request.headers.get("prefer"))
         try:
             mock = build_response(
                 spec,
-                match.operation,
+                operation,
                 seed=seed,
                 path=path,
                 preferred_status=code,
                 preferred_example=example,
             )
         except UndeclaredStatusError as exc:
-            return _error(400, "undeclared_status", str(exc)), label
+            return problem(400, str(exc)), label
         return _render(mock, label), label
 
     async def handle(request: Request) -> Response:
         started = time.perf_counter()
-        response, label = dispatch(request)
+        response, label = await dispatch(request)
         if logger is not None:
             elapsed_ms = (time.perf_counter() - started) * 1000
-            logger(
-                RequestRecord(
-                    request.method, request.url.path, response.status_code, label, elapsed_ms
-                )
-            )
+            path = request.url.path
+            logger(RequestRecord(request.method, path, response.status_code, label, elapsed_ms))
         return response
 
     methods = [m.upper() for m in HTTP_METHODS]

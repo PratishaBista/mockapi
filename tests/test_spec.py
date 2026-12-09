@@ -4,7 +4,7 @@ from textwrap import dedent
 
 import pytest
 
-from mockapi.spec import Spec, SpecError, parse_spec
+from mockapi.spec import Operation, Spec, SpecError, parse_spec
 
 
 def minimal(extra: str = "") -> str:
@@ -32,9 +32,105 @@ def test_collects_every_operation(spec: Spec) -> None:
         ("POST", "/pets"),
         ("GET", "/pets/mine"),
         ("GET", "/pets/{petId}"),
+        ("PUT", "/pets/{petId}"),
         ("DELETE", "/pets/{petId}"),
         ("GET", "/categories"),
     }
+
+
+def operation(spec: Spec, operation_id: str) -> Operation:
+    return next(op for op in spec.operations if op.operation_id == operation_id)
+
+
+def test_path_level_parameters_are_inherited(spec: Spec) -> None:
+    get_pet = operation(spec, "getPet")
+    assert [(p.location, p.name) for p in get_pet.parameters] == [
+        ("path", "petId"),
+        ("header", "X-Request-Id"),
+    ]
+    assert get_pet.parameters[0].required
+
+
+def test_query_parameters_explode_by_default(spec: Spec) -> None:
+    species = next(p for p in operation(spec, "listPets").parameters if p.name == "species")
+    assert species.explode
+    assert not species.required
+
+
+def test_request_body_is_resolved(spec: Spec) -> None:
+    body = operation(spec, "createPet").request_body
+    assert body is not None
+    assert body["required"] is True
+    assert "application/json" in body["content"]
+    assert operation(spec, "getPet").request_body is None
+
+
+def parameters_of(spec_text: str) -> list[tuple[str, str, bool]]:
+    op = parse_spec(spec_text).operations[0]
+    return [(p.location, p.name, p.required) for p in op.parameters]
+
+
+def test_operation_parameter_overrides_path_parameter() -> None:
+    text = dedent(
+        """\
+        openapi: 3.0.3
+        paths:
+          /things:
+            parameters:
+              - {name: q, in: query}
+              - {name: X-Trace, in: header}
+            get:
+              parameters:
+                - {name: q, in: query, required: true}
+                - {name: x-trace, in: header, required: true}
+              responses: {}
+        """
+    )
+    assert parameters_of(text) == [("query", "q", True), ("header", "x-trace", True)]
+
+
+def test_reserved_header_parameters_are_ignored() -> None:
+    text = dedent(
+        """\
+        openapi: 3.0.3
+        paths:
+          /things:
+            get:
+              parameters:
+                - {name: Content-Type, in: header}
+                - {name: Accept, in: header}
+                - {name: Authorization, in: header}
+              responses: {}
+        """
+    )
+    assert parameters_of(text) == []
+
+
+def test_path_parameters_are_always_required() -> None:
+    text = dedent(
+        """\
+        openapi: 3.0.3
+        paths:
+          /things/{id}:
+            get:
+              parameters: [{name: id, in: path}]
+              responses: {}
+        """
+    )
+    assert parameters_of(text) == [("path", "id", True)]
+
+
+@pytest.mark.parametrize(
+    ("parameter", "message"),
+    [
+        ("{in: query}", "needs a 'name' and 'in'"),
+        ("{name: q, in: body}", "unknown location 'body'"),
+    ],
+)
+def test_invalid_parameters_are_rejected(parameter: str, message: str) -> None:
+    text = f"openapi: 3.0.3\npaths:\n  /t:\n    get:\n      parameters: [{parameter}]\n"
+    with pytest.raises(SpecError, match=message):
+        parse_spec(text)
 
 
 def test_reads_title_and_version(spec: Spec) -> None:
