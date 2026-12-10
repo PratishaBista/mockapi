@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,17 @@ from mockapi import __version__
 from mockapi.cli import app
 
 runner = CliRunner()
+
+
+def plain(output: str) -> str:
+    """Usage errors as plain text.
+
+    Typer draws usage errors with Rich, and on CI (GITHUB_ACTIONS is set) it
+    forces colour codes and a box, which can wrap a message across lines.
+    """
+    text = re.sub(r"\x1b\[[0-9;]*m", "", output)
+    text = re.sub(r"[\u2500-\u257f]", " ", text)  # Box-drawing characters.
+    return " ".join(text.split())
 
 
 def test_version() -> None:
@@ -112,7 +124,7 @@ def test_serve_stateful_with_preload(petstore_path: Path, fake_uvicorn: FakeUvic
 def test_preload_requires_stateful(petstore_path: Path, fake_uvicorn: FakeUvicorn) -> None:
     result = runner.invoke(app, ["serve", str(petstore_path), "--preload", "3"])
     assert result.exit_code == 2
-    assert "--preload needs --stateful" in result.output
+    assert "--preload needs --stateful" in plain(result.output)
     assert fake_uvicorn.app is None
 
 
@@ -125,7 +137,7 @@ def test_serve_with_latency(petstore_path: Path, fake_uvicorn: FakeUvicorn) -> N
 def test_serve_rejects_bad_latency(petstore_path: Path, fake_uvicorn: FakeUvicorn) -> None:
     result = runner.invoke(app, ["serve", str(petstore_path), "--latency", "fast"])
     assert result.exit_code == 2
-    assert "invalid latency 'fast'" in result.output
+    assert "invalid latency 'fast'" in plain(result.output)
 
 
 def test_serve_with_error_rate(petstore_path: Path, fake_uvicorn: FakeUvicorn) -> None:

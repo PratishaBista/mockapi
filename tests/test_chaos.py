@@ -52,7 +52,8 @@ def test_server_delays_responses(spec: Spec) -> None:
     records: list[RequestRecord] = []
     app = create_app(spec, chaos=Chaos(latency_ms=(30, 30)), logger=records.append)
     TestClient(app).get("/pets/1")
-    assert records[0].duration_ms >= 30
+    # A sleep may end up to one timer tick early (about 15.6 ms on Windows).
+    assert records[0].duration_ms >= 30 - 16
 
 
 def test_error_rate_must_be_a_share() -> None:
