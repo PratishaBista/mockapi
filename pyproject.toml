@@ -2,6 +2,9 @@
 name = "mockapi"
 dynamic = ["version"]
 description = "Turn an OpenAPI spec into a working mock server, instantly."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 keywords = ["openapi", "mock", "api", "testing", "cli"]
 classifiers = [
