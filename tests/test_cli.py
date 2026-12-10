@@ -126,3 +126,15 @@ def test_serve_rejects_bad_latency(petstore_path: Path, fake_uvicorn: FakeUvicor
     result = runner.invoke(app, ["serve", str(petstore_path), "--latency", "fast"])
     assert result.exit_code == 2
     assert "invalid latency 'fast'" in result.output
+
+
+def test_serve_with_error_rate(petstore_path: Path, fake_uvicorn: FakeUvicorn) -> None:
+    result = runner.invoke(app, ["serve", str(petstore_path), "--error-rate", "1"])
+    assert result.exit_code == 0, result.output
+    assert "errors 100%" in result.output
+    assert TestClient(fake_uvicorn.app).get("/pets").status_code == 500
+
+
+def test_serve_rejects_error_rate_above_one(petstore_path: Path, fake_uvicorn: FakeUvicorn) -> None:
+    result = runner.invoke(app, ["serve", str(petstore_path), "--error-rate", "2"])
+    assert result.exit_code == 2

@@ -6,6 +6,7 @@ from starlette.testclient import TestClient
 from mockapi.chaos import Chaos, parse_latency
 from mockapi.server import RequestRecord, create_app
 from mockapi.spec import Spec
+from mockapi.stateful import StatefulApi
 
 
 @pytest.mark.parametrize(
@@ -52,3 +53,67 @@ def test_server_delays_responses(spec: Spec) -> None:
     app = create_app(spec, chaos=Chaos(latency_ms=(30, 30)), logger=records.append)
     TestClient(app).get("/pets/1")
     assert records[0].duration_ms >= 30
+
+
+def test_error_rate_must_be_a_share() -> None:
+    with pytest.raises(ValueError, match="between 0 and 1"):
+        Chaos(error_rate=1.5)
+
+
+def test_failures_follow_the_rate_and_the_seed() -> None:
+    runs = [Chaos(error_rate=0.25, seed=9) for _ in range(2)]
+    outcomes = [[chaos.should_fail() for _ in range(1000)] for chaos in runs]
+    assert outcomes[0] == outcomes[1]
+    assert 200 < sum(outcomes[0]) < 300
+
+
+def test_no_error_rate_leaves_the_delays_unchanged() -> None:
+    plain, both = Chaos(latency_ms=(1, 100), seed=2), Chaos(latency_ms=(1, 100), seed=2)
+    assert not both.should_fail()
+    assert plain.delay_seconds() == both.delay_seconds()
+
+
+def test_failure_status_prefers_declared_5xx() -> None:
+    chaos = Chaos(error_rate=1.0)
+    assert {chaos.failure_status({"200": {}, "503": {}, "502": {}}) for _ in range(30)} == {
+        502,
+        503,
+    }
+    assert chaos.failure_status({"200": {}}) == 500
+
+
+def test_describe_errors() -> None:
+    assert Chaos(latency_ms=(10, 10), error_rate=0.05).describe() == ["latency 10ms", "errors 5%"]
+
+
+def test_injected_failure_uses_the_declared_default_response(spec: Spec) -> None:
+    client = TestClient(create_app(spec, chaos=Chaos(error_rate=1.0)))
+    response = client.get("/pets")
+    assert response.status_code == 500
+    assert response.headers["x-mock-chaos"] == "error"
+    assert {"code", "message"} <= response.json().keys()  # The spec's Error schema.
+
+
+def test_injected_failure_without_declared_error_is_problem_details(spec: Spec) -> None:
+    client = TestClient(create_app(spec, chaos=Chaos(error_rate=1.0)))
+    response = client.get("/pets/1")
+    assert response.status_code == 500
+    assert response.headers["content-type"] == "application/problem+json"
+    assert response.json()["detail"] == "Failure injected by --error-rate"
+
+
+def test_injected_failure_changes_no_state(spec: Spec) -> None:
+    api = StatefulApi(spec)
+    failing = TestClient(create_app(spec, stateful=api, chaos=Chaos(error_rate=1.0)))
+    assert failing.post("/pets", json={"name": "Rex", "species": "dog"}).status_code == 500
+    assert api.store.list("/pets") == []
+
+
+def test_prefer_code_overrides_error_injection(spec: Spec) -> None:
+    client = TestClient(create_app(spec, chaos=Chaos(error_rate=1.0)))
+    assert client.get("/pets/1", headers={"Prefer": "code=200"}).status_code == 200
+
+
+def test_invalid_requests_are_rejected_before_injection(spec: Spec) -> None:
+    client = TestClient(create_app(spec, chaos=Chaos(error_rate=1.0)))
+    assert client.get("/pets/rex").status_code == 400

@@ -132,6 +132,10 @@ def serve(
         str | None,
         typer.Option(help="Delay each response, e.g. 100ms, 50-200ms or 1-2s."),
     ] = None,
+    error_rate: Annotated[
+        float,
+        typer.Option(min=0.0, max=1.0, help="Fail this share of requests with a 5xx, e.g. 0.05."),
+    ] = 0.0,
     quiet: Annotated[bool, typer.Option("--quiet", "-q", help="Don't log requests.")] = False,
 ) -> None:
     """Start a mock server for a spec."""
@@ -141,7 +145,7 @@ def serve(
         latency_ms = parse_latency(latency) if latency else (0.0, 0.0)
     except ValueError as exc:
         raise typer.BadParameter(str(exc), param_hint="--latency") from exc
-    chaos = Chaos(latency_ms=latency_ms, seed=seed)
+    chaos = Chaos(latency_ms=latency_ms, error_rate=error_rate, seed=seed)
     spec = _load_checked(spec_path)
     typer.secho(
         f"✓ Loaded {len(spec.operations)} operations from {spec_path.name}",

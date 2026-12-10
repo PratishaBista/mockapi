@@ -25,7 +25,7 @@ from mockapi.responses import (
     problem_body,
 )
 from mockapi.routing import Router
-from mockapi.spec import HTTP_METHODS, Spec
+from mockapi.spec import HTTP_METHODS, Operation, Spec
 from mockapi.stateful import StatefulApi
 from mockapi.validation import Issue, RequestData, RequestValidator
 
@@ -126,7 +126,7 @@ def create_app(
 
     Pass a ``StatefulApi`` to remember what clients create, update and delete;
     without one, every response is generated from the spec alone. Pass a
-    ``Chaos`` to delay responses.
+    ``Chaos`` to delay responses and inject failures.
     """
     router = Router(spec.operations)
     validator = RequestValidator(spec) if validate else None
@@ -151,6 +151,10 @@ def create_app(
                 return problem(failure.status, detail, issues=failure.issues), label
 
         code, example = parse_prefer(request.headers.get("prefer"))
+        # Injected before the store is touched: a failed request changes nothing.
+        if chaos is not None and code is None and chaos.should_fail():
+            status = chaos.failure_status(operation.responses)
+            return _injected_failure(operation, status, path), label
         # A Prefer header asks for a specific declared response, so it bypasses the store.
         if stateful is not None and code is None and example is None:
             body = _json_body(data) if operation.method in _BODY_METHODS else None
@@ -169,6 +173,15 @@ def create_app(
         except UndeclaredStatusError as exc:
             return problem(400, str(exc)), label
         return _render(mock, label), label
+
+    def _injected_failure(operation: Operation, status: int, path: str) -> Response:
+        try:
+            mock = build_response(spec, operation, seed=seed, path=path, preferred_status=status)
+            response = _render(mock, operation.label)
+        except UndeclaredStatusError:
+            response = problem(status, "Failure injected by --error-rate")
+        response.headers["X-Mock-Chaos"] = "error"
+        return response
 
     async def handle(request: Request) -> Response:
         started = time.perf_counter()
