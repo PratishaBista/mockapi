@@ -7,7 +7,6 @@ import re
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from http import HTTPStatus
 from typing import Any
 
 from starlette.applications import Starlette
@@ -16,12 +15,19 @@ from starlette.responses import Response
 from starlette.routing import Route
 
 from mockapi.media import is_json
-from mockapi.responses import MockResponse, UndeclaredStatusError, build_response
+from mockapi.responses import (
+    PROBLEM_JSON,
+    MockResponse,
+    UndeclaredStatusError,
+    build_response,
+    problem_body,
+)
 from mockapi.routing import Router
 from mockapi.spec import HTTP_METHODS, Spec
+from mockapi.stateful import StatefulApi
 from mockapi.validation import Issue, RequestData, RequestValidator
 
-PROBLEM_JSON = "application/problem+json"
+_BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
 
 
 @dataclass(frozen=True)
@@ -62,19 +68,12 @@ def problem(
     headers: Mapping[str, str] | None = None,
 ) -> Response:
     """An RFC 9457 problem details response; ``errors`` lists validation issues."""
-    body: dict[str, Any] = {
-        "type": "about:blank",
-        "title": HTTPStatus(status).phrase,
-        "status": status,
-        "detail": detail,
-    }
-    if issues:
-        body["errors"] = [issue.as_dict() for issue in issues]
+    body = problem_body(status, detail, [issue.as_dict() for issue in issues])
     return Response(_json_bytes(body), status_code=status, media_type=PROBLEM_JSON, headers=headers)
 
 
 def _render(mock: MockResponse, label: str) -> Response:
-    headers = {"X-Mock-Operation": label}
+    headers = {**mock.headers, "X-Mock-Operation": label}
     if mock.media_type is None:
         return Response(status_code=mock.status, headers=headers)
     if not is_json(mock.media_type) and isinstance(mock.body, str):
@@ -102,13 +101,29 @@ async def _request_data(request: Request, path_params: dict[str, str]) -> Reques
     )
 
 
+def _json_body(data: RequestData) -> Any:
+    """The parsed JSON body, or None when there is none or it isn't JSON."""
+    if not data.body:
+        return None
+    try:
+        return json.loads(data.body)
+    except ValueError:
+        return None
+
+
 def create_app(
     spec: Spec,
     *,
     seed: int = 0,
     validate: bool = True,
+    stateful: StatefulApi | None = None,
     logger: RequestLogger | None = None,
 ) -> Starlette:
+    """Build the mock server.
+
+    Pass a ``StatefulApi`` to remember what clients create, update and delete;
+    without one, every response is generated from the spec alone.
+    """
     router = Router(spec.operations)
     validator = RequestValidator(spec) if validate else None
 
@@ -124,14 +139,20 @@ def create_app(
 
         operation = match.operation
         label = operation.label
+        data = await _request_data(request, match.params)
         if validator is not None:
-            data = await _request_data(request, match.params)
             failure = validator.validate(operation, data)
             if failure is not None:
                 detail = f"The request does not match the spec for {label}"
                 return problem(failure.status, detail, issues=failure.issues), label
 
         code, example = parse_prefer(request.headers.get("prefer"))
+        # A Prefer header asks for a specific declared response, so it bypasses the store.
+        if stateful is not None and code is None and example is None:
+            body = _json_body(data) if operation.method in _BODY_METHODS else None
+            stored = stateful.respond(operation, path, match.params, data.query, body)
+            if stored is not None:
+                return _render(stored, label), label
         try:
             mock = build_response(
                 spec,
