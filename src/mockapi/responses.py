@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from http import HTTPStatus
 from typing import Any
 
 from mockapi.fake import FakeGenerator, derive_seed
 from mockapi.spec import Operation, Spec
 
 NO_BODY_STATUSES = frozenset({204, 205, 304})
+PROBLEM_JSON = "application/problem+json"
 _MISSING: Any = object()
 
 
@@ -19,6 +21,20 @@ class MockResponse:
     status: int
     body: Any
     media_type: str | None  # None means the response has no body.
+    headers: Mapping[str, str] = field(default_factory=dict)
+
+
+def problem_body(status: int, detail: str, errors: list[dict[str, str]] | None = None) -> Any:
+    """An RFC 9457 problem details document."""
+    body: dict[str, Any] = {
+        "type": "about:blank",
+        "title": HTTPStatus(status).phrase,
+        "status": status,
+        "detail": detail,
+    }
+    if errors:
+        body["errors"] = errors
+    return body
 
 
 class UndeclaredStatusError(Exception):
@@ -126,3 +142,31 @@ def build_response(
         generator = FakeGenerator(spec.resolve, derive_seed(seed, operation.method, path, key))
         body = generator.generate(schema)
     return MockResponse(status, body, media_type)
+
+
+def respond_with(
+    spec: Spec,
+    operation: Operation,
+    body: Any,
+    *,
+    status: int | None = None,
+    headers: Mapping[str, str] | None = None,
+) -> MockResponse:
+    """Answer with a given body, using the status and media type the spec declares.
+
+    ``status`` picks a declared response (e.g. 201); otherwise the default choice
+    applies. A status declared without content gets no body.
+    """
+    responses = operation.responses
+    key = str(status) if status is not None and str(status) in responses else None
+    key = key or choose_status(responses)
+    extra = dict(headers or {})
+    if key is None:
+        return MockResponse(200, body, "application/json", extra)
+    code = _status_code(key)
+    response = spec.resolve(responses[key])
+    content = response.get("content") if isinstance(response, dict) else None
+    media_type = _choose_media_type(content or {})
+    if code in NO_BODY_STATUSES or media_type is None:
+        return MockResponse(code, None, None, extra)
+    return MockResponse(code, body, media_type, extra)
