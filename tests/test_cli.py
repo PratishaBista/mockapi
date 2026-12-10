@@ -114,3 +114,15 @@ def test_preload_requires_stateful(petstore_path: Path, fake_uvicorn: FakeUvicor
     assert result.exit_code == 2
     assert "--preload needs --stateful" in result.output
     assert fake_uvicorn.app is None
+
+
+def test_serve_with_latency(petstore_path: Path, fake_uvicorn: FakeUvicorn) -> None:
+    result = runner.invoke(app, ["serve", str(petstore_path), "--latency", "50-200ms"])
+    assert result.exit_code == 0, result.output
+    assert "validation on, latency 50-200ms" in result.output
+
+
+def test_serve_rejects_bad_latency(petstore_path: Path, fake_uvicorn: FakeUvicorn) -> None:
+    result = runner.invoke(app, ["serve", str(petstore_path), "--latency", "fast"])
+    assert result.exit_code == 2
+    assert "invalid latency 'fast'" in result.output

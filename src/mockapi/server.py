@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
@@ -14,6 +15,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import Route
 
+from mockapi.chaos import Chaos
 from mockapi.media import is_json
 from mockapi.responses import (
     PROBLEM_JSON,
@@ -117,12 +119,14 @@ def create_app(
     seed: int = 0,
     validate: bool = True,
     stateful: StatefulApi | None = None,
+    chaos: Chaos | None = None,
     logger: RequestLogger | None = None,
 ) -> Starlette:
     """Build the mock server.
 
     Pass a ``StatefulApi`` to remember what clients create, update and delete;
-    without one, every response is generated from the spec alone.
+    without one, every response is generated from the spec alone. Pass a
+    ``Chaos`` to delay responses.
     """
     router = Router(spec.operations)
     validator = RequestValidator(spec) if validate else None
@@ -169,6 +173,10 @@ def create_app(
     async def handle(request: Request) -> Response:
         started = time.perf_counter()
         response, label = await dispatch(request)
+        if chaos is not None:
+            delay = chaos.delay_seconds()
+            if delay > 0:
+                await asyncio.sleep(delay)  # Yields, so other requests are served meanwhile.
         if logger is not None:
             elapsed_ms = (time.perf_counter() - started) * 1000
             path = request.url.path

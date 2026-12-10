@@ -11,6 +11,7 @@ import typer
 import uvicorn
 
 from mockapi import __version__
+from mockapi.chaos import Chaos, parse_latency
 from mockapi.server import RequestRecord, create_app
 from mockapi.spec import Spec, SpecError, load_spec
 from mockapi.stateful import StatefulApi
@@ -127,11 +128,20 @@ def serve(
         int,
         typer.Option(min=0, help="With --stateful, start each collection with N generated items."),
     ] = 0,
+    latency: Annotated[
+        str | None,
+        typer.Option(help="Delay each response, e.g. 100ms, 50-200ms or 1-2s."),
+    ] = None,
     quiet: Annotated[bool, typer.Option("--quiet", "-q", help="Don't log requests.")] = False,
 ) -> None:
     """Start a mock server for a spec."""
     if preload and not stateful:
         raise typer.BadParameter("--preload needs --stateful", param_hint="--preload")
+    try:
+        latency_ms = parse_latency(latency) if latency else (0.0, 0.0)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--latency") from exc
+    chaos = Chaos(latency_ms=latency_ms, seed=seed)
     spec = _load_checked(spec_path)
     typer.secho(
         f"✓ Loaded {len(spec.operations)} operations from {spec_path.name}",
@@ -146,6 +156,7 @@ def serve(
         loaded = api.preload(preload)
         settings.append("stateful")
         _print_collections(api, loaded)
+    settings.extend(chaos.describe())
 
     typer.secho(
         f"\nListening on http://{host}:{port}  ({', '.join(settings)}, Ctrl+C to stop)",
@@ -156,6 +167,7 @@ def serve(
         seed=seed,
         validate=not no_validate,
         stateful=api,
+        chaos=chaos,
         logger=None if quiet else _log_request,
     )
     uvicorn.run(application, host=host, port=port, log_level="warning", access_log=False)
