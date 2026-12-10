@@ -97,3 +97,20 @@ def test_serve_refuses_a_broken_spec(tmp_path: Path, fake_uvicorn: FakeUvicorn) 
     result = runner.invoke(app, ["serve", str(spec)])
     assert result.exit_code == 1
     assert fake_uvicorn.app is None
+
+
+def test_serve_stateful_with_preload(petstore_path: Path, fake_uvicorn: FakeUvicorn) -> None:
+    result = runner.invoke(app, ["serve", str(petstore_path), "--stateful", "--preload", "3"])
+    assert result.exit_code == 0, result.output
+    assert "/pets  (id: integer, 3 items preloaded)" in result.output
+    assert "validation on, stateful" in result.output
+    client = TestClient(fake_uvicorn.app)
+    assert [p["id"] for p in client.get("/pets").json()] == [1, 2, 3]
+    assert client.post("/pets", json={"name": "Rex", "species": "dog"}).json()["id"] == 4
+
+
+def test_preload_requires_stateful(petstore_path: Path, fake_uvicorn: FakeUvicorn) -> None:
+    result = runner.invoke(app, ["serve", str(petstore_path), "--preload", "3"])
+    assert result.exit_code == 2
+    assert "--preload needs --stateful" in result.output
+    assert fake_uvicorn.app is None
