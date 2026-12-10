@@ -11,8 +11,10 @@ import typer
 import uvicorn
 
 from mockapi import __version__
+from mockapi.chaos import Chaos, parse_latency
 from mockapi.server import RequestRecord, create_app
 from mockapi.spec import Spec, SpecError, load_spec
+from mockapi.stateful import StatefulApi
 
 app = typer.Typer(
     name="mockapi",
@@ -118,21 +120,73 @@ def serve(
         bool,
         typer.Option("--no-validate", help="Accept requests that don't match the spec."),
     ] = False,
+    stateful: Annotated[
+        bool,
+        typer.Option("--stateful", help="Remember items that clients create, update and delete."),
+    ] = False,
+    preload: Annotated[
+        int,
+        typer.Option(min=0, help="With --stateful, start each collection with N generated items."),
+    ] = 0,
+    latency: Annotated[
+        str | None,
+        typer.Option(help="Delay each response, e.g. 100ms, 50-200ms or 1-2s."),
+    ] = None,
+    error_rate: Annotated[
+        float,
+        typer.Option(min=0.0, max=1.0, help="Fail this share of requests with a 5xx, e.g. 0.05."),
+    ] = 0.0,
     quiet: Annotated[bool, typer.Option("--quiet", "-q", help="Don't log requests.")] = False,
 ) -> None:
     """Start a mock server for a spec."""
+    if preload and not stateful:
+        raise typer.BadParameter("--preload needs --stateful", param_hint="--preload")
+    try:
+        latency_ms = parse_latency(latency) if latency else (0.0, 0.0)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--latency") from exc
+    chaos = Chaos(latency_ms=latency_ms, error_rate=error_rate, seed=seed)
     spec = _load_checked(spec_path)
     typer.secho(
         f"✓ Loaded {len(spec.operations)} operations from {spec_path.name}",
         fg=typer.colors.GREEN,
     )
     _print_routes(spec)
-    settings = f"seed {seed}, validation {'off' if no_validate else 'on'}"
-    typer.secho(f"\nListening on http://{host}:{port}  ({settings}, Ctrl+C to stop)", bold=True)
+
+    settings = [f"seed {seed}", f"validation {'off' if no_validate else 'on'}"]
+    api = None
+    if stateful:
+        api = StatefulApi(spec, seed=seed)
+        loaded = api.preload(preload)
+        settings.append("stateful")
+        _print_collections(api, loaded)
+    settings.extend(chaos.describe())
+
+    typer.secho(
+        f"\nListening on http://{host}:{port}  ({', '.join(settings)}, Ctrl+C to stop)",
+        bold=True,
+    )
     application = create_app(
-        spec, seed=seed, validate=not no_validate, logger=None if quiet else _log_request
+        spec,
+        seed=seed,
+        validate=not no_validate,
+        stateful=api,
+        chaos=chaos,
+        logger=None if quiet else _log_request,
     )
     uvicorn.run(application, host=host, port=port, log_level="warning", access_log=False)
+
+
+def _print_collections(api: StatefulApi, loaded: dict[str, int]) -> None:
+    if not api.resources:
+        typer.secho("\n! No collections found: every response is generated.", fg="yellow")
+        return
+    typer.echo("\nCollections:")
+    for resource in api.resources:
+        id_info = f"{resource.id_field or resource.id_param}: {resource.id_type}"
+        count = loaded.get(resource.collection_path)
+        items = f", {count} items preloaded" if count else ""
+        typer.echo(f"  {resource.collection_path}  ({id_info}{items})")
 
 
 @app.command()

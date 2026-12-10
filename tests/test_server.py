@@ -5,6 +5,7 @@ from starlette.testclient import TestClient
 
 from mockapi.server import RequestRecord, create_app, parse_prefer
 from mockapi.spec import Spec
+from mockapi.stateful import StatefulApi
 
 from .conftest import assert_snapshot
 
@@ -172,3 +173,45 @@ def test_logger_receives_each_request(spec: Spec) -> None:
 )
 def test_parse_prefer(header: str | None, expected: tuple[int | None, str | None]) -> None:
     assert parse_prefer(header) == expected
+
+
+@pytest.fixture
+def stateful_client(spec: Spec) -> TestClient:
+    return TestClient(create_app(spec, stateful=StatefulApi(spec)))
+
+
+def test_stateful_round_trip(stateful_client: TestClient) -> None:
+    created = stateful_client.post("/pets", json={"name": "Rex", "species": "dog"})
+    assert created.status_code == 201
+    assert created.headers["location"] == "/pets/1"
+    assert created.headers["x-mock-operation"] == "createPet"
+
+    stateful_client.put("/pets/1", json={"name": "Max", "species": "cat"})
+    assert stateful_client.get("/pets/1").json() == {"id": 1, "name": "Max", "species": "cat"}
+    assert [p["name"] for p in stateful_client.get("/pets").json()] == ["Max"]
+
+    assert stateful_client.delete("/pets/1").status_code == 204
+    assert stateful_client.get("/pets/1").status_code == 404
+    assert stateful_client.get("/pets").json() == []
+
+
+def test_stateful_mode_still_validates(stateful_client: TestClient) -> None:
+    assert stateful_client.post("/pets", json={"name": "Rex"}).status_code == 400
+    assert stateful_client.get("/pets").json() == []
+
+
+def test_prefer_header_bypasses_the_store(stateful_client: TestClient) -> None:
+    stateful_client.post("/pets", json={"name": "Rex", "species": "dog"})
+    assert stateful_client.get("/pets/1", headers={"Prefer": "code=404"}).status_code == 404
+    assert stateful_client.get("/pets/1").status_code == 200
+
+
+def test_stateless_paths_still_work_in_stateful_mode(stateful_client: TestClient) -> None:
+    assert [p["name"] for p in stateful_client.get("/pets/mine").json()] == ["Biscuit", "Miso"]
+
+
+def test_stateful_without_validation_tolerates_bad_json(spec: Spec) -> None:
+    client = TestClient(create_app(spec, validate=False, stateful=StatefulApi(spec)))
+    created = client.post("/pets", content=b"{oops", headers={"Content-Type": "application/json"})
+    assert created.status_code == 201
+    assert created.json()["id"] == 1

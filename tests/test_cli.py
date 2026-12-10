@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,17 @@ from mockapi import __version__
 from mockapi.cli import app
 
 runner = CliRunner()
+
+
+def plain(output: str) -> str:
+    """Usage errors as plain text.
+
+    Typer draws usage errors with Rich, and on CI (GITHUB_ACTIONS is set) it
+    forces colour codes and a box, which can wrap a message across lines.
+    """
+    text = re.sub(r"\x1b\[[0-9;]*m", "", output)
+    text = re.sub(r"[\u2500-\u257f]", " ", text)  # Box-drawing characters.
+    return " ".join(text.split())
 
 
 def test_version() -> None:
@@ -97,3 +109,44 @@ def test_serve_refuses_a_broken_spec(tmp_path: Path, fake_uvicorn: FakeUvicorn) 
     result = runner.invoke(app, ["serve", str(spec)])
     assert result.exit_code == 1
     assert fake_uvicorn.app is None
+
+
+def test_serve_stateful_with_preload(petstore_path: Path, fake_uvicorn: FakeUvicorn) -> None:
+    result = runner.invoke(app, ["serve", str(petstore_path), "--stateful", "--preload", "3"])
+    assert result.exit_code == 0, result.output
+    assert "/pets  (id: integer, 3 items preloaded)" in result.output
+    assert "validation on, stateful" in result.output
+    client = TestClient(fake_uvicorn.app)
+    assert [p["id"] for p in client.get("/pets").json()] == [1, 2, 3]
+    assert client.post("/pets", json={"name": "Rex", "species": "dog"}).json()["id"] == 4
+
+
+def test_preload_requires_stateful(petstore_path: Path, fake_uvicorn: FakeUvicorn) -> None:
+    result = runner.invoke(app, ["serve", str(petstore_path), "--preload", "3"])
+    assert result.exit_code == 2
+    assert "--preload needs --stateful" in plain(result.output)
+    assert fake_uvicorn.app is None
+
+
+def test_serve_with_latency(petstore_path: Path, fake_uvicorn: FakeUvicorn) -> None:
+    result = runner.invoke(app, ["serve", str(petstore_path), "--latency", "50-200ms"])
+    assert result.exit_code == 0, result.output
+    assert "validation on, latency 50-200ms" in result.output
+
+
+def test_serve_rejects_bad_latency(petstore_path: Path, fake_uvicorn: FakeUvicorn) -> None:
+    result = runner.invoke(app, ["serve", str(petstore_path), "--latency", "fast"])
+    assert result.exit_code == 2
+    assert "invalid latency 'fast'" in plain(result.output)
+
+
+def test_serve_with_error_rate(petstore_path: Path, fake_uvicorn: FakeUvicorn) -> None:
+    result = runner.invoke(app, ["serve", str(petstore_path), "--error-rate", "1"])
+    assert result.exit_code == 0, result.output
+    assert "errors 100%" in result.output
+    assert TestClient(fake_uvicorn.app).get("/pets").status_code == 500
+
+
+def test_serve_rejects_error_rate_above_one(petstore_path: Path, fake_uvicorn: FakeUvicorn) -> None:
+    result = runner.invoke(app, ["serve", str(petstore_path), "--error-rate", "2"])
+    assert result.exit_code == 2
